@@ -1349,6 +1349,10 @@ class PipelineEngine:
                 # are pipeline-declared outputs=, not per-cycle routing
                 # signals, and are intentionally left untouched.
                 self.context.set("preferred_label", None)
+                # Clear stale tool.last_line routing signal across loop_restart
+                # cycles so a prior cycle's tool stdout sentinel cannot leak into
+                # the restarted cycle's edge selection.
+                self.context.set("tool.last_line", "")
                 # Extension #24: update $iteration / $loop_count in context so
                 # prompts and tool commands in the new iteration see the current
                 # iteration number (not the stale value from the prior cycle).

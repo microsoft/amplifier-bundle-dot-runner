@@ -161,8 +161,12 @@ class ToolHandler:
                 except asyncio.TimeoutError:
                     # The child is killed and reaped by the `finally` below --
                     # the ONE cleanup routine shared with every other exit.
+                    # Clear stale per-node routing signal so downstream edges
+                    # testing context.tool.last_line cannot match a prior tool.
+                    context.set("tool.last_line", "")
                     return Outcome(
                         status=StageStatus.FAIL,
+                        context_updates={"tool.last_line": ""},
                         failure_reason=f"Timeout after {timeout_s}s: {command}",
                     )
                 duration_s = round(time.monotonic() - t0, 3)
@@ -184,11 +188,15 @@ class ToolHandler:
                     # a type-narrowing hint for static checkers (never actually 0
                     # since we're inside the returncode != 0 branch).
                     exit_code: int = proc.returncode or -1
+                    # Clear stale tool.last_line so downstream conditional edges
+                    # cannot match an earlier tool's routing sentinel after a failure.
+                    context.set("tool.last_line", "")
                     return Outcome(
                         status=StageStatus.FAIL,
                         # EXTENSIONS.md §25: a tool's exit code IS an explicit
                         # verdict — the process asserted failure unambiguously.
                         is_explicit=True,
+                        context_updates={"tool.last_line": ""},
                         failure_reason=(
                             f"Command exited with code {exit_code}: "
                             f"{stderr_text.strip() or stdout_text.strip()}"
@@ -269,8 +277,10 @@ class ToolHandler:
                 # is a no-op on the success and non-zero-exit paths.
                 await _kill_and_reap(proc)
         except Exception as e:
+            context.set("tool.last_line", "")
             return Outcome(
                 status=StageStatus.FAIL,
+                context_updates={"tool.last_line": ""},
                 failure_reason=str(e),
             )
 

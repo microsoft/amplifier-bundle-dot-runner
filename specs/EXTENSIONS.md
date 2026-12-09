@@ -817,6 +817,8 @@ avoids brittle full-stdout matching (the canonical "prose-vs-JSON" hazard).
 
 **Compatibility:** Additive — `tool.output` and existing tool routing are unchanged.
 
+*Addendum (2026-12-09): **Stale `tool.last_line` is cleared to `""` on tool failure/timeout/exception and across `loop_restart=true`.** `tool.last_line` is a per-tool routing sentinel introduced by §20 (not present in `contracts/external/attractor-spec-canonical.md` §4.10, which defines only `tool.output`). Previously, `ToolHandler` returned early on timeout, non-zero exit, or exception without clearing `context["tool.last_line"]`, and `PipelineEngine` cleared `preferred_label` on `loop_restart=true` (`attractor-spec-canonical.md` §3.2 Step 7) without clearing `tool.last_line`. Under Step 1 edge selection (`attractor-spec-canonical.md` §3.3 — matching conditional edges ranked by weight then lexical `to_node`), a failing tool node with a sibling `condition="context.tool.last_line=<X>"` edge and `condition="outcome=fail"` edge could match **both** via an earlier tool's stale value and silently route to whichever target ID sorted first alphabetically (the exact hazard TOPO-002 warns about). Clearing `tool.last_line` to `""` in both `context` and `Outcome.context_updates` on failure/timeout/exception and on `loop_restart=true` keeps the per-tool routing key fail-closed while preserving `tool.output` and all successful tool routing unchanged.*
+
 *Addendum (2026-09-07, issue #64 / support#506 / support#507, owner ruling): **A `tool_env` NAME
 THAT IS NOT A POSIX IDENTIFIER IS NOW REFUSED — AT LINT AND AT STARTUP PREFLIGHT.** The clause
 above says `tool_env` "injects env vars for the command". For a dotted context key it did not:
