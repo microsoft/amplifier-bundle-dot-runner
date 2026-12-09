@@ -34,6 +34,7 @@ from .fidelity import RESUME_FIDELITY_CAP_KEY, resolve_fidelity
 from .graph import Graph, Node, resolve_bool_attr
 from .handlers import HandlerRegistry
 from .handlers.pipeline import ChildDotResolutionError
+from .handlers.tool import ToolHandler
 from .must_write import check_must_write
 from .node_outputs import SUBSTITUTABLE_ATTRS, build_output_table
 from .outcome import Outcome, StageStatus
@@ -995,8 +996,17 @@ class PipelineEngine:
                                 if resolve_bool_attr(_ap, "allow_partial")
                                 else StageStatus.FAIL
                             )
+                            _timeout_updates: dict[str, Any] = {}
+                            if isinstance(handler, ToolHandler):
+                                # Engine-enforced tool timeouts cancel ToolHandler
+                                # externally before its inner timer fires; clear stale
+                                # tool.last_line in both context and outcome updates so
+                                # downstream sentinel edges cannot match a prior tool.
+                                self.context.set("tool.last_line", "")
+                                _timeout_updates["tool.last_line"] = ""
                             outcome = Outcome(
                                 status=_timeout_status,
+                                context_updates=_timeout_updates,
                                 notes=(
                                     f"Node '{current_node.id}' timed out after "
                                     f"{node_timeout_s}s"
@@ -1349,10 +1359,6 @@ class PipelineEngine:
                 # are pipeline-declared outputs=, not per-cycle routing
                 # signals, and are intentionally left untouched.
                 self.context.set("preferred_label", None)
-                # Clear stale tool.last_line routing signal across loop_restart
-                # cycles so a prior cycle's tool stdout sentinel cannot leak into
-                # the restarted cycle's edge selection.
-                self.context.set("tool.last_line", "")
                 # Extension #24: update $iteration / $loop_count in context so
                 # prompts and tool commands in the new iteration see the current
                 # iteration number (not the stale value from the prior cycle).
