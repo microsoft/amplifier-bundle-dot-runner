@@ -1148,6 +1148,19 @@ class PipelineEngine:
                 if must_write_fail is not None:
                     outcome = must_write_fail
 
+                if (
+                    isinstance(handler, ToolHandler)
+                    and outcome.status == StageStatus.FAIL
+                ):
+                    # Preparation exceptions retain §3.5 retry classification.
+                    # Clear only after the retry ladder and final backstop, before
+                    # recording/routing a terminal tool failure (extension §20).
+                    self.context.set("tool.last_line", "")
+                    outcome.context_updates = {
+                        **(outcome.context_updates or {}),
+                        "tool.last_line": "",
+                    }
+
                 # Step 3: Record completion
                 self.completed_nodes.append(current_node.id)
                 self.node_outcomes[current_node.id] = outcome
@@ -1496,24 +1509,35 @@ class PipelineEngine:
                         )
                     return fail_outcome
                 except Exception as exc:
-                    fail_outcome = Outcome(
-                        status=StageStatus.FAIL,
-                        failure_reason=f"Subgraph node '{current_node.id}' raised: {exc}",
-                    )
-                    if emit_node_events:
-                        await self._emit(
-                            PIPELINE_NODE_COMPLETE,
-                            {
-                                "node_id": current_node.id,
-                                "status": fail_outcome.status.value,
-                                "duration_ms": (time.monotonic() - node_start_time)
-                                * 1000,
-                                "notes": fail_outcome.notes,
-                                "failure_reason": fail_outcome.failure_reason,
-                                "attempt": 1,
-                            },
+                    if isinstance(handler, ToolHandler):
+                        # Unlike the top-level retry ladder, subgraphs execute
+                        # once. Normalize escaped tool errors here so failure
+                        # edges still run, using the child context, not the parent.
+                        ctx.set("tool.last_line", "")
+                        outcome = Outcome(
+                            status=StageStatus.FAIL,
+                            failure_reason=str(exc),
+                            context_updates={"tool.last_line": ""},
                         )
-                    return fail_outcome
+                    else:
+                        fail_outcome = Outcome(
+                            status=StageStatus.FAIL,
+                            failure_reason=f"Subgraph node '{current_node.id}' raised: {exc}",
+                        )
+                        if emit_node_events:
+                            await self._emit(
+                                PIPELINE_NODE_COMPLETE,
+                                {
+                                    "node_id": current_node.id,
+                                    "status": fail_outcome.status.value,
+                                    "duration_ms": (time.monotonic() - node_start_time)
+                                    * 1000,
+                                    "notes": fail_outcome.notes,
+                                    "failure_reason": fail_outcome.failure_reason,
+                                    "attempt": 1,
+                                },
+                            )
+                        return fail_outcome
                 if emit_node_events:
                     node_complete_event = {
                         "node_id": current_node.id,

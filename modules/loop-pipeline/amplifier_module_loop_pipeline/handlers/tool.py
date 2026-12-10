@@ -103,20 +103,23 @@ class ToolHandler:
                 failure_reason="No tool_command specified on node",
             )
 
+        # Preparation exceptions must reach the retry ladder (§3.5), unlike
+        # execution failures below. Preserve the prior sentinel during retries;
+        # the engine clears it if the tool ultimately fails.
+        # M5 (R12): Expand $variable and ${variable} tokens from pipeline context.
+        # Drops the old "." guard — dotted keys (e.g. ${tool.output}) now
+        # resolve correctly when their producer succeeded.  Missing keys are
+        # left as literal tokens; failed-key detection was already handled
+        # by the engine's eager pre-execution scan (M2) before this handler ran.
+        snapshot = context.snapshot()
+        command = substitute_context(command, snapshot)
+
+        # Write command to logs
+        stage_dir = os.path.join(logs_root, node.id)
+        os.makedirs(stage_dir, exist_ok=True)
+        _write_file(os.path.join(stage_dir, "command.txt"), command)
+
         try:
-            # M5 (R12): Expand $variable and ${variable} tokens from pipeline context.
-            # Drops the old "." guard — dotted keys (e.g. ${tool.output}) now
-            # resolve correctly when their producer succeeded.  Missing keys are
-            # left as literal tokens; failed-key detection was already handled
-            # by the engine's eager pre-execution scan (M2) before this handler ran.
-            snapshot = context.snapshot()
-            command = substitute_context(command, snapshot)
-
-            # Write command to logs
-            stage_dir = os.path.join(logs_root, node.id)
-            os.makedirs(stage_dir, exist_ok=True)
-            _write_file(os.path.join(stage_dir, "command.txt"), command)
-
             # M-16: Read timeout from node attribute.
             # The DOT parser stores all durations as milliseconds; divide by 1000
             # to convert to seconds for subprocess timeout enforcement.
@@ -145,7 +148,9 @@ class ToolHandler:
             # the project directory fail when graph.source_dir is None (built-in
             # pipelines loaded by the consuming resolver) because the subprocess defaults
             # to /workspace/ instead of /workspace/project/.
-            cwd: str | None = context.get("context.target_dir") or graph.source_dir or None
+            cwd: str | None = (
+                context.get("context.target_dir") or graph.source_dir or None
+            )
 
             t0 = time.monotonic()
             proc = await asyncio.create_subprocess_shell(
