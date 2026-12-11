@@ -1174,7 +1174,11 @@ class AgentSession:
         # Core tool:pre event (consumed by hooks-streaming-ui for display)
         await self._hooks.emit(
             TOOL_PRE,
-            {"tool_name": tool_call.name, "tool_input": tool_call.arguments},
+            {
+                "tool_name": tool_call.name,
+                "tool_input": tool_call.arguments,
+                "call_id": tool_call.id,
+            },
         )
         # Agent-specific event (for orchestrator-level tracking)
         await self._hooks.emit(
