@@ -96,11 +96,16 @@ class ToolHandler:
         """
         command = node.attrs.get("tool_command", "")
         if not command:
+            context.set("tool.last_line", "")
             return Outcome(
                 status=StageStatus.FAIL,
+                context_updates={"tool.last_line": ""},
                 failure_reason="No tool_command specified on node",
             )
 
+        # Preparation exceptions must reach the retry ladder (§3.5), unlike
+        # execution failures below. Preserve the prior sentinel during retries;
+        # the engine clears it if the tool ultimately fails.
         # M5 (R12): Expand $variable and ${variable} tokens from pipeline context.
         # Drops the old "." guard — dotted keys (e.g. ${tool.output}) now
         # resolve correctly when their producer succeeded.  Missing keys are
@@ -114,37 +119,39 @@ class ToolHandler:
         os.makedirs(stage_dir, exist_ok=True)
         _write_file(os.path.join(stage_dir, "command.txt"), command)
 
-        # M-16: Read timeout from node attribute.
-        # The DOT parser stores all durations as milliseconds; divide by 1000
-        # to convert to seconds for subprocess timeout enforcement.
-        timeout_s: float | None = None
-        if node.timeout is not None:
-            timeout_s = float(node.timeout) / 1000.0
-
-        # Build environment for subprocess: handle tool_env attribute
-        env: dict[str, str] | None = None
-        tool_env_attr = node.attrs.get("tool_env", "")
-        if tool_env_attr:
-            env = dict(os.environ)
-            # ONE shared splitter with the lint rule and the startup preflight
-            # (graph.py) -- the two surfaces that REFUSE a name must judge
-            # exactly the list this loop exports, never a lookalike rebuild.
-            var_names = parse_tool_env_names(tool_env_attr)
-            for var_name in var_names:
-                value = context.get(var_name)
-                if value is not None:
-                    env[var_name.upper()] = str(value)
-
-        # Resolve working directory: prefer context.target_dir (the session's
-        # project directory where pipeline output files are created), then fall
-        # back to graph.source_dir (the DOT file's directory), then None.
-        # Without this, tool_command scripts that grep/read files created in
-        # the project directory fail when graph.source_dir is None (built-in
-        # pipelines loaded by the consuming resolver) because the subprocess defaults
-        # to /workspace/ instead of /workspace/project/.
-        cwd: str | None = context.get("context.target_dir") or graph.source_dir or None
-
         try:
+            # M-16: Read timeout from node attribute.
+            # The DOT parser stores all durations as milliseconds; divide by 1000
+            # to convert to seconds for subprocess timeout enforcement.
+            timeout_s: float | None = None
+            if node.timeout is not None:
+                timeout_s = float(node.timeout) / 1000.0
+
+            # Build environment for subprocess: handle tool_env attribute
+            env: dict[str, str] | None = None
+            tool_env_attr = node.attrs.get("tool_env", "")
+            if tool_env_attr:
+                env = dict(os.environ)
+                # ONE shared splitter with the lint rule and the startup preflight
+                # (graph.py) -- the two surfaces that REFUSE a name must judge
+                # exactly the list this loop exports, never a lookalike rebuild.
+                var_names = parse_tool_env_names(tool_env_attr)
+                for var_name in var_names:
+                    value = context.get(var_name)
+                    if value is not None:
+                        env[var_name.upper()] = str(value)
+
+            # Resolve working directory: prefer context.target_dir (the session's
+            # project directory where pipeline output files are created), then fall
+            # back to graph.source_dir (the DOT file's directory), then None.
+            # Without this, tool_command scripts that grep/read files created in
+            # the project directory fail when graph.source_dir is None (built-in
+            # pipelines loaded by the consuming resolver) because the subprocess defaults
+            # to /workspace/ instead of /workspace/project/.
+            cwd: str | None = (
+                context.get("context.target_dir") or graph.source_dir or None
+            )
+
             t0 = time.monotonic()
             proc = await asyncio.create_subprocess_shell(
                 command,
@@ -161,8 +168,12 @@ class ToolHandler:
                 except asyncio.TimeoutError:
                     # The child is killed and reaped by the `finally` below --
                     # the ONE cleanup routine shared with every other exit.
+                    # Clear stale per-node routing signal so downstream edges
+                    # testing context.tool.last_line cannot match a prior tool.
+                    context.set("tool.last_line", "")
                     return Outcome(
                         status=StageStatus.FAIL,
+                        context_updates={"tool.last_line": ""},
                         failure_reason=f"Timeout after {timeout_s}s: {command}",
                     )
                 duration_s = round(time.monotonic() - t0, 3)
@@ -184,11 +195,15 @@ class ToolHandler:
                     # a type-narrowing hint for static checkers (never actually 0
                     # since we're inside the returncode != 0 branch).
                     exit_code: int = proc.returncode or -1
+                    # Clear stale tool.last_line so downstream conditional edges
+                    # cannot match an earlier tool's routing sentinel after a failure.
+                    context.set("tool.last_line", "")
                     return Outcome(
                         status=StageStatus.FAIL,
                         # EXTENSIONS.md §25: a tool's exit code IS an explicit
                         # verdict — the process asserted failure unambiguously.
                         is_explicit=True,
+                        context_updates={"tool.last_line": ""},
                         failure_reason=(
                             f"Command exited with code {exit_code}: "
                             f"{stderr_text.strip() or stdout_text.strip()}"
@@ -268,9 +283,16 @@ class ToolHandler:
                 # A normally-completed child already has a returncode, so this
                 # is a no-op on the success and non-zero-exit paths.
                 await _kill_and_reap(proc)
+        except asyncio.CancelledError:
+            # Engine-enforced timeouts cancel this task externally; clear stale
+            # tool.last_line after reaping the child and preserve cancellation.
+            context.set("tool.last_line", "")
+            raise
         except Exception as e:
+            context.set("tool.last_line", "")
             return Outcome(
                 status=StageStatus.FAIL,
+                context_updates={"tool.last_line": ""},
                 failure_reason=str(e),
             )
 

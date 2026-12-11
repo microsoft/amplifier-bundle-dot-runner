@@ -32,7 +32,6 @@ from amplifier_module_loop_pipeline.pipeline_events import (
     PIPELINE_START,
 )
 
-
 # ---------------------------------------------------------------------------
 # Test helpers
 # ---------------------------------------------------------------------------
@@ -1402,14 +1401,23 @@ class TestNodeCompleteIdentity:
         )
 
     @pytest.mark.asyncio
-    async def test_fuse_completion_keeps_real_registry_owner(self, tmp_path):
+    async def test_fuse_completion_keeps_real_registry_owner(
+        self, tmp_path, monkeypatch
+    ):
         """Fuse interruption has no worker reference and keeps registry ownership."""
-        import asyncio
+        import time
+        from types import SimpleNamespace
 
-        class SlowBackend:
-            async def run(self, node, prompt, context, incoming_edge=None, graph=None):
-                await asyncio.sleep(1)
-                return "done"
+        import amplifier_module_loop_pipeline.engine as engine_module
+
+        # This tests completion identity, not timer/cancellation behavior (covered
+        # in test_fuse_node_granularity.py). Keep initialization and checkpoint I/O
+        # from consuming the 10ms fuse, without patching asyncio's global clock.
+        monkeypatch.setattr(
+            engine_module,
+            "time",
+            SimpleNamespace(monotonic=lambda: 0.0, time=time.time),
+        )
 
         owner = "coordinator-fuse"
         hooks, captured = self._owned_completion_capture(owner)
@@ -1423,13 +1431,29 @@ class TestNodeCompleteIdentity:
                 start -> work -> exit
             }
             """,
-            backend=SlowBackend(),
+            backend=MockBackend(),
             logs_root=str(tmp_path),
             hooks=hooks,
         )
 
-        await engine.run()
+        bounded_calls = []
 
+        async def expire_work(coro, *, timeout_s):
+            bounded_calls.append(timeout_s)
+            if len(bounded_calls) == 1:
+                return await coro, False
+            # Model expiry at the bounded-await seam, leaving the real fuse
+            # termination path and real HookRegistry ownership merge intact.
+            coro.close()
+            return None, True
+
+        monkeypatch.setattr(engine, "_await_node_bounded", expire_work)
+
+        outcome = await engine.run()
+
+        assert bounded_calls == [0.01, 0.01]
+        assert outcome.status == StageStatus.FAIL
+        assert outcome.failure_reason == "max_pipeline_duration_exceeded"
         self._assert_owned_no_worker_completions(
             captured, owner=owner, expected_node_ids={"start", "work"}
         )

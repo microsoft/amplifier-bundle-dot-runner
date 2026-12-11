@@ -34,6 +34,7 @@ from .fidelity import RESUME_FIDELITY_CAP_KEY, resolve_fidelity
 from .graph import Graph, Node, resolve_bool_attr
 from .handlers import HandlerRegistry
 from .handlers.pipeline import ChildDotResolutionError
+from .handlers.tool import ToolHandler
 from .must_write import check_must_write
 from .node_outputs import SUBSTITUTABLE_ATTRS, build_output_table
 from .outcome import Outcome, StageStatus
@@ -995,8 +996,17 @@ class PipelineEngine:
                                 if resolve_bool_attr(_ap, "allow_partial")
                                 else StageStatus.FAIL
                             )
+                            _timeout_updates: dict[str, Any] = {}
+                            if isinstance(handler, ToolHandler):
+                                # Engine-enforced tool timeouts cancel ToolHandler
+                                # externally before its inner timer fires; clear stale
+                                # tool.last_line in both context and outcome updates so
+                                # downstream sentinel edges cannot match a prior tool.
+                                self.context.set("tool.last_line", "")
+                                _timeout_updates["tool.last_line"] = ""
                             outcome = Outcome(
                                 status=_timeout_status,
+                                context_updates=_timeout_updates,
                                 notes=(
                                     f"Node '{current_node.id}' timed out after "
                                     f"{node_timeout_s}s"
@@ -1137,6 +1147,19 @@ class PipelineEngine:
                 )
                 if must_write_fail is not None:
                     outcome = must_write_fail
+
+                if (
+                    isinstance(handler, ToolHandler)
+                    and outcome.status == StageStatus.FAIL
+                ):
+                    # Preparation exceptions retain §3.5 retry classification.
+                    # Default only an absent sentinel after the final backstop:
+                    # a fresh status.json update wins (C2 / Appendix C), including
+                    # an explicitly supplied falsey value (extension §20).
+                    updates = dict(outcome.context_updates or {})
+                    updates.setdefault("tool.last_line", "")
+                    self.context.set("tool.last_line", updates["tool.last_line"])
+                    outcome.context_updates = updates
 
                 # Step 3: Record completion
                 self.completed_nodes.append(current_node.id)
@@ -1486,24 +1509,35 @@ class PipelineEngine:
                         )
                     return fail_outcome
                 except Exception as exc:
-                    fail_outcome = Outcome(
-                        status=StageStatus.FAIL,
-                        failure_reason=f"Subgraph node '{current_node.id}' raised: {exc}",
-                    )
-                    if emit_node_events:
-                        await self._emit(
-                            PIPELINE_NODE_COMPLETE,
-                            {
-                                "node_id": current_node.id,
-                                "status": fail_outcome.status.value,
-                                "duration_ms": (time.monotonic() - node_start_time)
-                                * 1000,
-                                "notes": fail_outcome.notes,
-                                "failure_reason": fail_outcome.failure_reason,
-                                "attempt": 1,
-                            },
+                    if isinstance(handler, ToolHandler):
+                        # Unlike the top-level retry ladder, subgraphs execute
+                        # once. Normalize escaped tool errors here so failure
+                        # edges still run, using the child context, not the parent.
+                        ctx.set("tool.last_line", "")
+                        outcome = Outcome(
+                            status=StageStatus.FAIL,
+                            failure_reason=str(exc),
+                            context_updates={"tool.last_line": ""},
                         )
-                    return fail_outcome
+                    else:
+                        fail_outcome = Outcome(
+                            status=StageStatus.FAIL,
+                            failure_reason=f"Subgraph node '{current_node.id}' raised: {exc}",
+                        )
+                        if emit_node_events:
+                            await self._emit(
+                                PIPELINE_NODE_COMPLETE,
+                                {
+                                    "node_id": current_node.id,
+                                    "status": fail_outcome.status.value,
+                                    "duration_ms": (time.monotonic() - node_start_time)
+                                    * 1000,
+                                    "notes": fail_outcome.notes,
+                                    "failure_reason": fail_outcome.failure_reason,
+                                    "attempt": 1,
+                                },
+                            )
+                        return fail_outcome
                 if emit_node_events:
                     node_complete_event = {
                         "node_id": current_node.id,

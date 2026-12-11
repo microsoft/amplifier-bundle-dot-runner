@@ -175,43 +175,38 @@ def test_d202b_engine_emits_no_matching_edge_error():
 
 
 def test_d202b_tool_handler_sets_last_line_only_on_success():
-    """D-202b (source-inspection): tool.py must set tool.last_line only on
-    the success path, not on the early FAIL return.
+    """D-202b (source-inspection): tool.py must set the non-empty tool.last_line
+    stdout sentinel only on the success path, while clearing stale tool.last_line
+    to "" on timeout/non-zero-exit/exception FAIL returns.
 
-    engine-semantics.md §3 cites tool.py:158-176 for the early FAIL return
-    and tool.py:220 for the context.set.  This check verifies that
-    'tool.last_line' appears in the source AFTER the returncode check,
-    confirming the stale-label rule is grounded in real code.  (D-202b)
+    This confirms both that a failed tool never publishes its own stdout as a
+    routing sentinel and that an earlier tool's stale tool.last_line cannot
+    survive a failure to misfire downstream conditional edges.  (D-202b)
     """
     src = _tool_src()
 
     # The early FAIL return pattern must exist
     assert "returncode != 0" in src or "returncode" in src, (
-        "tool.py does not contain a returncode check. "
-        "engine-semantics.md §3 cites tool.py:158-176 for the early FAIL return "
-        "that prevents tool.last_line from being refreshed on failure. (D-202b)"
+        "tool.py does not contain a returncode check. (D-202b)"
     )
 
-    # tool.last_line must be set in the source
-    assert 'context.set("tool.last_line"' in src or "tool.last_line" in src, (
-        "tool.py does not set tool.last_line. "
-        "engine-semantics.md §3 cites tool.py:220 for this. (D-202b)"
+    # Failure paths must clear stale tool.last_line to ""
+    assert 'context.set("tool.last_line", "")' in src, (
+        'tool.py: failure paths must clear context.set("tool.last_line", ""). (D-202b)'
     )
 
-    # The key structural invariant: context.set("tool.last_line") must appear
-    # AFTER the returncode != 0 block in the file (i.e., on the success path).
+    # The non-empty stdout sentinel assignment must still appear AFTER returncode != 0
     fail_return_pos = src.find("returncode != 0")
-    last_line_set_pos = src.find('context.set("tool.last_line"')
+    last_line_set_pos = src.find('context.set("tool.last_line", last_line)')
 
     assert fail_return_pos != -1, "tool.py: 'returncode != 0' check not found. (D-202b)"
     assert last_line_set_pos != -1, (
-        'tool.py: context.set("tool.last_line") not found. (D-202b)'
+        'tool.py: context.set("tool.last_line", last_line) not found. (D-202b)'
     )
     assert last_line_set_pos > fail_return_pos, (
-        "tool.py: context.set('tool.last_line') appears BEFORE the "
-        "'returncode != 0' check. The stale-label rule documented in "
-        "engine-semantics.md §3 requires that tool.last_line is set only "
-        "on the success path (after the early FAIL return). "
+        "tool.py: context.set('tool.last_line', last_line) appears BEFORE the "
+        "'returncode != 0' check; non-empty last_line may only be published on "
+        "the success path. "
         f"returncode check at offset {fail_return_pos}, "
         f"context.set at offset {last_line_set_pos}. (D-202b)"
     )
