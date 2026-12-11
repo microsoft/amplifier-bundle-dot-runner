@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import openai
 import pytest
 
@@ -868,7 +869,7 @@ class TestErrorTranslation:
     def test_connection_error(self) -> None:
         """openai.APIConnectionError → errors.NetworkError."""
         adapter = _make_adapter()
-        exc = openai.APIConnectionError(request=SimpleNamespace(url="test"))  # type: ignore[arg-type]
+        exc = openai.APIConnectionError(request=httpx.Request("POST", "https://api.invalid/v1/responses"))
         result = adapter._translate_error(exc)
         assert isinstance(result, E.NetworkError)
         assert result.retryable is True
@@ -876,7 +877,7 @@ class TestErrorTranslation:
     def test_timeout_error(self) -> None:
         """openai.APITimeoutError → errors.RequestTimeoutError."""
         adapter = _make_adapter()
-        exc = openai.APITimeoutError(request=SimpleNamespace(url="test"))  # type: ignore[arg-type]
+        exc = openai.APITimeoutError(request=httpx.Request("POST", "https://api.invalid/v1/responses"))
         result = adapter._translate_error(exc)
         assert isinstance(result, E.RequestTimeoutError)
         assert result.retryable is True
@@ -990,7 +991,7 @@ class TestCompleteIntegration:
             mock_client = mock_cls.return_value
             mock_client.responses.with_raw_response.create = AsyncMock(
                 side_effect=openai.APIConnectionError(
-                    request=SimpleNamespace(url="test")  # type: ignore[arg-type]
+                    request=httpx.Request("POST", "https://api.invalid/v1/responses")
                 )
             )
 
