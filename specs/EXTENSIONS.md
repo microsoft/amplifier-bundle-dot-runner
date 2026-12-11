@@ -1712,6 +1712,103 @@ the `Outcome.session_id` worker reference is emitted only as optional
 the optional worker field, and every other supplied value is preserved without
 validation or coercion.
 
+### Addendum 4 (2026-11-13, direct-worker aggregate observations; PR #139)
+
+**Disposition and spec anchor.** This refines the existing §26/§40 backend
+observability extension; it is not a new graph feature or an upstream divergence.
+Canonical Attractor §§1.4/4.5 delegate the backend behind `String | Outcome`;
+the surrounding handler still owns prompt/response files and outcomes. §9.6
+permits metrics observers but does not specify provider accounting fields or
+delivery guarantees. Its silence alone is not authorization: the need here is
+to make an already-emitted worker event reach its existing caller-owned registry.
+A consumer wrapper cannot recover an event emitted into no registry, or invent
+missing generation measurements. Aggregation, retention and presentation policy
+remain outside this engine. Frozen `engine-surface.v1.md`, its C15 audit-trail
+and redaction requirements, and the separately ratified C15.5 identity rule are
+unchanged.
+
+**Scope correction to Addendum 1's call-boundary wording.** The `llm-direct`
+worker already bracketed `unified_llm.generate()`, not each physical provider
+request. One generation may contain multiple tool-loop steps. This change labels
+that existing granularity rather than changing it or making it uniform with
+other workers' event bases:
+
+- `invocation_id` is fresh per direct-worker invocation and correlates its
+  request with its terminal observation, including repeated/parallel node visits.
+  It is not a physical request id, persistent replay identity or worker session id.
+- `usage_basis="unified-llm-total/1"` means one returned generation aggregate.
+  Copy `result.total_usage` once; do not add it to its component steps or count
+  the event pair as one physical API call. `step_count` counts returned generation
+  steps, not retries or every billable operation.
+- Usage counters and top-level `cost_usd` retain the supplied values, including
+  unknowns and Decimal precision; no normalization or repricing occurs here.
+  `cost_coverage` is `unavailable` for an unknown aggregate cost, `complete` when
+  every returned step supplies a cost, otherwise `partial` for a supplied
+  subtotal. The current client propagates any unknown step cost to an unknown
+  aggregate, so it normally emits only `complete` or `unavailable`. These labels
+  concern supplied estimates, not complete provider pricing or invoice accuracy.
+- Failed/cancelled generation emits `provider:error` with
+  `usage_unavailable=True`, not invented zero tokens/cost. Intermediate usage on
+  these paths is not returned by `generate`. Request denial skips generation
+  and has no terminal measurement. Setup failures before the request are outside
+  this pair. The legacy SDK-error `message` is diagnostic-only: retained
+  accounting consumers must allowlist fields and exclude it.
+
+**Delivery policy and its cost.** `drive_engine` passes the same effective hooks
+to backend, handlers and engine; explicit hooks override coordinator hooks.
+Request hooks retain their existing awaited denial/failure semantics. Terminal
+observations are non-authoritative: emitter failures cannot replace the worker
+result, and work cancellation is re-raised. Each terminal emission runs in an
+owned task with a 100 ms asynchronous wait. Timeout requests cancellation without
+waiting for cooperation; a shared cap of 64 unfinished observer tasks across
+worker instances/clones drops new terminal emissions on saturation. Finished
+tasks are reaped and late exceptions retrieved. This avoids unbounded outer
+emission tasks and cancellation-resistant emitters holding work indefinitely; it
+does not promise complete delivery, process isolation or bounded synchronous I/O.
+The cap owns the worker's outer emission tasks, not tasks a registry/receiver
+may independently create. Older Core's Rust/Python bridge can leave an inner
+callback running after its outer emission is cancelled; a cancellation request
+does not establish callback termination or prevent late delivery.
+
+Missing terminal observations are coverage gaps, never evidence of zero spend or
+an executed request: correlate the persisted request's `invocation_id` with
+terminal observations and retain unmatched requests as unmeasured. Denial, a
+crash, timeout and saturation are not distinguishable from the event pair alone.
+Timeout/saturation warnings identify the event and invocation; process logs must
+be retained if their specific cause matters. No synthetic terminal record or
+second session store is fabricated, and an absent registry/session identity still
+has the pre-existing missing-seam limits above. A downstream complete-accounting
+claim requires receiving/retention qualification, not merely this event surface.
+
+**The actual persistence seam.** The shipped `SessionEventPersister` handler is
+async in signature but calls serialization, write-time redaction and file append
+synchronously, with no suspension point. Once entered, the observer deadline
+cannot interrupt that write, even if it exceeds 100 ms; blocking work can instead
+delay the event loop. This does not protect a persister queued behind an earlier
+suspending hook: the emission can time out before the persister is entered,
+leaving an unmatched request at worker return even if delivery later completes.
+Unmatched-request handling therefore remains necessary. Other/custom asynchronous
+receivers need their own qualification. Persisted Decimal costs use the existing
+JSON `default=str` representation; redaction and payload-withheld markers remain
+at the existing write seam, not in the worker.
+
+**Executable assertions.** `modules/loop-pipeline/tests/test_provider_hooks.py`
+pins correlation, aggregates, unknown/zero costs, observer faults, cancellation,
+the shared cap and late exception retrieval.
+`test_worker_session_observability.py::test_direct_worker_real_persister_terminal_observations`
+drives the real engine/backend/direct worker/client-generation path into the
+shipped persister and redactor through Core's HookRegistry, including a
+synchronous write slower than the observation deadline and error/cancellation
+records. Its
+`test_direct_worker_timeout_before_persister_leaves_unmatched_request` control
+pins the earlier-suspending-hook limit without fabricating usage.
+`modules/pipeline-runner/tests/test_engine_native_direct_provider.py` pins the
+runner's receiving and explicit-hook-precedence paths. These tests refine this
+existing extension; they do not amend the frozen contract or qualify all consumers.
+The receiving cases also run in the paired runner/engine environment (Core 2.0.1),
+separately from the engine's locked Core 1.6.1 environment; their callback
+cancellation behavior must not be assumed identical.
+
 ---
 
 ## 27. `must_write=` Node Attribute — Fail-Closed Artifact Contract
@@ -3162,6 +3259,20 @@ they drove, in `loop-agent/tests/test_orchestrator_completion.py`. No lifecycle-
 
 ## 36. Startup Provider Preflight and No-Fallback Profile Resolution (Fail-Loud)
 
+**Credential-alias clarification (2026-11-13, PR #139).** The historical
+single-key Gemini description below is superseded: a mapped Gemini profile is
+serviceable with either non-empty `GEMINI_API_KEY` or `GOOGLE_API_KEY`, matching
+the already-supported client inputs. Unified LLM §2.2 permits the alternate key;
+its adjacent programmatic-setup and provider-resolution rules still own actual
+credential selection and routing. This is a false-refusal repair to this existing
+preflight extension, not permission to choose/forward credentials here. Mounted
+providers still own their configuration; profile resolution, other providers,
+and presence-not-validity semantics are unchanged.
+`modules/loop-pipeline/tests/test_provider_preflight.py` and
+`modules/pipeline-runner/tests/test_provider_preflight_drive_engine.py` assert
+both aliases, missing credentials, missing profiles, mounted-provider bypass and
+cross-provider credential isolation (already indexed under `ESF-007`).
+
 > **depends-on:** none (this closes a fail-open configuration hole; it does not build on or
 > narrow any other ledger entry. It is the same fail-closed doctrine as §25 — refuse loudly at
 > the earliest static checkpoint instead of degrading silently — applied to provider
@@ -4385,6 +4496,95 @@ for the mechanism, the exact bound of the tolerance, and what it costs.
 
 ## 42. Per-Provider Default Model for `llm_provider`-Alone Nodes (Direct Path, Spec §8.5 Rung 4)
 
+### 2026-11-18 — Ratified SDK-direct OpenAI default disposition
+
+The contract owner/maintainer ratified the exact C5.5 replacement in
+[the preserved proposal](../contracts/engine-surface.v2-gpt62-default-candidate.md)
+at reviewed commit `53d61d9d0b092448a2073cef9f68554d1c93bcaf`, SHA-256
+`1250faf79e28fba990835f6584b655f1f096cddfd5aed1d078ef0e9c05e29c0e`.
+[The separate dated receipt](../contracts/engine-surface.ratification-gpt62-20261118.md)
+records the exact owner response, answer provenance and scope. This subsequent
+decision supersedes the pending-ratification status in the historical entry and
+proposal below without rewriting their bytes or claiming frozen v1 contains
+the amended wording.
+
+**Governing disposition:** on the SDK-direct implicit OpenAI path, prefer listed
+`gpt-6.2-sol`, then `gpt-6.2-astra`, then `gpt-6.1-sol`, then `gpt-6-astra`,
+then the existing stable GPT-5 selector. The actual generation adapter supplies
+availability; worker/adapter-local caching never becomes a durable checkpoint
+pin. Empty/error/no-match listing fails before generation, and generation
+failure does not substitute another model. Explicit IDs/globs, stylesheet
+precedence, other providers, spawned defaults and durable records are unchanged.
+
+**Intentional compatibility cost:** unchanged unpinned DOT, including an unpinned
+resumed run, can rediscover a different model with different output, latency
+and cost. In particular 6.2 Astra precedes 6.1 Sol, not a cheapest-model rule.
+Pin `llm_model` for model reproducibility; do not claim reasoning-item reuse
+across model changes or rewrite history to force it.
+
+Canonical attractor §8.3–§8.5 preserves explicit/stylesheet priority and leaves
+this default rung to the implementor. Unified-LLM §2.9 prefers newer available
+models while keeping its catalog advisory and old/unknown explicit IDs valid.
+Neither spec selects this exact order: this is an owner-ratified implementor
+policy, not a canonical-spec divergence. Frozen v1, prior completion-identity
+proposal/ratification, this proposal and ledger bytes remain unchanged.
+Passing mixed static/runtime, existence-indexed ledger probes is not
+ratification. Protected review, CI, manager-owned merge, release and live
+adoption remain separate; this entry supplies none of those effects.
+
+The 2026-11-17 entries and original shipped-default table below are historical
+baselines; their GPT-5-only and pending-decision wording is not the disposition
+of this ratified amendment.
+
+### 2026-11-17 — Unratified SDK-direct default amendment candidate
+
+The review branch now contains a candidate implicit OpenAI preference for
+listed `gpt-6.2-sol`, then `gpt-6.2-astra`, then `gpt-6.1-sol`, then
+`gpt-6-astra`, then the existing stable GPT-5 selector. Its exact proposed
+C5.5 wording, compatibility cost, migration and verification boundaries are
+in [the separate proposal](../contracts/engine-surface.v2-gpt62-default-candidate.md).
+The frozen v1 and the already ratified, unrelated completion-identity proposal
+remain byte-identical. The preparation request is not maintainer ratification.
+**Do not integrate this candidate as conformance to current frozen C5.5.**
+Passing unchanged existence-indexed ledger probes is not such a disposition.
+
+The live list is obtained from the actual generation SDK adapter; the selected
+default is cached per worker/adapter, with same-adapter branch clones sharing
+the cache. Fresh workers and distinct lazy-created clone adapters discover their
+own availability. Empty/error listings never invent a model and generation
+failures never trigger model substitution. This does not change explicit IDs,
+opt-in globs, other providers, spawned-worker defaults or checkpoint fields.
+
+### 2026-11-17 — Exact GPT-6.2 SDK request compatibility, default unchanged
+
+Explicit `gpt-6.2-sol` and `gpt-6.2-astra` IDs already pass through unchanged.
+The SDK OpenAI adapter already uses Responses for complete/stream, as required
+by unified-llm canonical §2.7; §5.6/§5.10 tool-call/result continuation remains
+unchanged. No new transport, model catalog, guessed prices, worker outcome,
+checkpoint or attempt-accounting surface is introduced.
+
+The exact two GPT-6.2 IDs now diagnose explicit unsupported sampling/logprobs
+and `none`/`minimal` reasoning settings before dispatch, including settings
+supplied via provider options or SDK `extra_body`. SDK omission overrides
+remain omissions, not invalid sampling settings. Unspecified settings stay
+omitted. Other effort values remain provider-validated; this is not a claim
+about the full supported effort enum. Unknown IDs and old explicit pins
+remain pass-through per unified-llm §2.9.
+
+Basis: [GPT-6.2 migration guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra),
+[Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
+[Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra).
+Offline tests exercise real worker/generate/SDK requests with HTTP fixtures,
+stream dispatch, tool-call/result continuation and unchanged history input.
+They do not establish account availability, live model success or reasoning
+item reuse. Explicit/stylesheet precedence remains canonical attractor §8.5.
+
+**In the separate exact-support checkpoint `a72d50c2`, the implicit OpenAI
+default remains `gpt-5.*[0-9]`, as frozen C5.5 specifies.** The amendment
+candidate above is not part of that checkpoint's delivery. Changing the
+production default still requires its own owner decision; neither this entry
+nor passing ledger probes ratifies a frozen contract amendment.
+
 **Classification: implementor-level, NOT a spec divergence.** Canonical spec §8.5 /
 Appendix A already name this exact rung — "4. Handler/system default" — as reserved for
 the implementor; the spec text names no concrete default models. This entry documents
@@ -5289,3 +5489,30 @@ checkpoint-proven `write_green_finding` precedence over a stray
 gate's synthetic no-Interviewer probe left the generic artifact behind, and
 the old existence-only classifier misreported that test residue as an
 escalation.*
+
+## 49. Nested Tool Results Stay Machine-Readable Until Model Delivery
+
+**Classification: additive host integration on a spec-silent surface.** Dated
+2026-10-23. The pinned `coding-agent-loop-spec-canonical.md` §5.1 requires
+truncation before output is sent to the LLM, with full output in the event
+stream; §§5.2–5.3 define limits and character-before-line order. Those rules
+remain unchanged for ordinary calls and the outer programmatic tool's selected
+output. The spec does not define the host's `tools.dispatch` nested-call API.
+
+An attributed nested call returns structured data to its active caller, which
+selects the output to send to the model. Applying textual head/tail truncation
+to that intermediate `ToolResult` destroyed its success/error fields and made
+completed mutations appear unknown. The truncation hook now leaves matching
+host-attributed child events intact. It does not skip other hooks, grant tool
+authority, infer success from pre-hook data, or change the caller's bounded
+result/transport/output limits. Incomplete or mismatched attribution still
+takes ordinary truncation. Full child evidence remains in ordinary events.
+
+This is implemented at the optional hook boundary, not in the graph engine;
+no `.dot` behavior or frozen conformance row changes. The real Core/live
+dispatcher, JavaScript tool worker and hook regression proves two saved effects
+occur once, failed and denied calls remain distinct, cancellation remains
+unknown without rollback, and both selected-output and nested-result limits
+retain confirmed outcomes. The ordinary-call control still truncates with the
+required warning and retains full event output. Evidence owner:
+`modules/hooks-tool-truncation/tests/test_nested_dispatch.py`.
