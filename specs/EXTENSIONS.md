@@ -819,6 +819,18 @@ avoids brittle full-stdout matching (the canonical "prose-vs-JSON" hazard).
 
 *Addendum (2026-12-09): **Stale `tool.last_line` is cleared to `""` across the complete tool-failure boundary.** `tool.last_line` is a per-tool routing sentinel introduced by §20 (not present in `contracts/external/attractor-spec-canonical.md` §4.10, which defines only `tool.output`). Previously, `ToolHandler` returned early on missing `tool_command`, pre-subprocess preparation errors, non-zero exit, handler timeout, or exception — and `PipelineEngine._await_node_bounded` synthesized a timeout `Outcome` after cancelling `ToolHandler` — without clearing `context["tool.last_line"]`. Under Step 1 edge selection (`attractor-spec-canonical.md` §3.3 — matching conditional edges ranked by weight then lexical `to_node`), a failing or timed-out tool node with a sibling `condition="context.tool.last_line=<X>"` edge and `condition="outcome=fail"` edge could match **both** via an earlier tool's stale value and silently route to whichever target ID sorted first alphabetically (the hazard TOPO-002 warns about). Clearing `tool.last_line` to `""` in both `context` and `Outcome.context_updates` across the complete tool-failure boundary (missing `tool_command`, preparation error, non-zero exit, handler timeout, engine-enforced tool timeout, and exception) closes this stale-sentinel leak while preserving `tool.output`, all successful tool routing, and `loop_restart=true` behavior unchanged. Pipelines should still guard sentinel edges with `outcome=success && context.tool.last_line=<X>` (clearing to `""` cannot make arbitrary inequality conditions such as `!=` fail-closed).*
 
+*Clarification (2026-12-11, PR #151): Preparation exceptions retain canonical §3.5
+retry classification and the prior sentinel while another attempt can run; cleanup
+occurs when the engine records a terminal tool failure. Cleanup defaults an **absent**
+`tool.last_line` outcome update to `""`, never overwrites a value expressly supplied
+by the current node's fresh, valid `status.json` (including falsey values), and keeps
+live context and recorded outcome updates consistent. This preserves frozen C2's
+status-file precedence and canonical Appendix C's context-merge contract: current
+verdict data is not stale state. Nested tool preparation exceptions remain
+single-attempt but now enter ordinary FAIL-edge routing with cleared context and
+outcome updates instead of returning before routing; non-tool exception handling
+and cancellation propagation are unchanged.*
+
 *Addendum (2026-09-07, issue #64 / support#506 / support#507, owner ruling): **A `tool_env` NAME
 THAT IS NOT A POSIX IDENTIFIER IS NOW REFUSED — AT LINT AND AT STARTUP PREFLIGHT.** The clause
 above says `tool_env` "injects env vars for the command". For a dotted context key it did not:

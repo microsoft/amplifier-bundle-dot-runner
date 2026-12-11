@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -605,3 +606,97 @@ async def test_nested_tool_cancellation_propagates_after_reaping(tmp_path, monke
     assert child.get("tool.last_line") == ""
     assert parent.get("tool.last_line") == "keep_parent"
     assert not (tmp_path / "Recovery").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code", [0, 1])
+@pytest.mark.parametrize(
+    "sentinel_update",
+    [
+        pytest.param({}, id="absent"),
+        pytest.param({"tool.last_line": "fresh_route"}, id="fresh"),
+        pytest.param({"tool.last_line": ""}, id="empty"),
+        pytest.param({"tool.last_line": None}, id="null"),
+        pytest.param({"tool.last_line": False}, id="false"),
+        pytest.param({"tool.last_line": 0}, id="zero"),
+    ],
+)
+async def test_terminal_tool_failure_preserves_status_file_updates(
+    tmp_path: Path, exit_code: int, sentinel_update: dict
+):
+    """C2 / Appendix C: fresh verdict updates win; only an absent sentinel clears.
+
+    Exercise a real tool-written status file, the override reader, finalization,
+    routing and durable records together. A truthiness-based default must not
+    erase explicitly supplied falsey values either.
+    """
+    graph = parse_dot(
+        """
+        digraph status_precedence {
+          Start [shape=Mdiamond];
+          Exit [shape=Msquare];
+          Probe [shape=parallelogram, tool_command="true"];
+          A_Explicit [shape=diamond];
+          Z_Fallback [shape=diamond];
+          Start -> Probe;
+          Probe -> A_Explicit
+            [condition="outcome=fail && context.tool.last_line=fresh_route"];
+          Probe -> Z_Fallback [condition="outcome=fail"];
+          A_Explicit -> Exit;
+          Z_Fallback -> Exit;
+        }
+        """
+    )
+    updates = {"payload": "preserve_me", **sentinel_update}
+    envelope = {
+        "outcome": "fail",
+        "context_updates": updates,
+        "notes": "Fresh explicit verdict, not stale stdout",
+    }
+    logs_root = tmp_path / "logs"
+    status_path = logs_root / "Probe" / "status.json"
+    # The handler creates its stage directory first. The brief delay makes the
+    # real file observably newer than the attempt's freshness floor.
+    graph.nodes["Probe"].attrs["tool_command"] = (
+        f"sleep 0.02; printf %s {shlex.quote(json.dumps(envelope))}"
+        f" > {shlex.quote(str(status_path))}; echo ordinary_stdout; exit {exit_code}"
+    )
+    ctx = PipelineContext()
+    ctx.set("tool.last_line", "stale_prior")
+    ctx.set("tool.output", "prior output")
+    engine = PipelineEngine(
+        graph=graph,
+        context=ctx,
+        handler_registry=HandlerRegistry(HandlerContext()),
+        logs_root=str(logs_root),
+    )
+
+    result = await engine.run()
+    probe = engine.node_outcomes["Probe"]
+    expected_updates = {"tool.last_line": "", **updates}
+    expected_sentinel = expected_updates["tool.last_line"]
+    explicit_route = expected_sentinel == "fresh_route"
+    assert result.status == StageStatus.SUCCESS
+    assert probe.status == StageStatus.FAIL
+    assert probe.is_explicit is True
+    assert probe.notes == envelope["notes"]
+    assert probe.context_updates == expected_updates
+    assert ctx.get("tool.last_line") == expected_sentinel
+    assert ctx.get("payload") == "preserve_me"
+    assert ctx.get("tool.output") == (
+        "ordinary_stdout\n" if exit_code == 0 else "prior output"
+    )
+    assert ("A_Explicit" in engine.completed_nodes) == explicit_route
+    assert ("Z_Fallback" in engine.completed_nodes) != explicit_route
+    for path in (
+        status_path,
+        logs_root / f"iteration_{engine.iteration_count}" / "Probe" / "status.json",
+    ):
+        recorded = json.loads(path.read_text())
+        assert recorded["outcome"] == "fail"
+        assert recorded["is_explicit"] is True
+        assert recorded["notes"] == envelope["notes"]
+        assert recorded["context_updates"] == expected_updates
+    checkpoint = json.loads((logs_root / "checkpoint.json").read_text())
+    assert checkpoint["context"]["tool.last_line"] == expected_sentinel
+    assert checkpoint["context"]["payload"] == "preserve_me"

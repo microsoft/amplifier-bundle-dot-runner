@@ -1153,13 +1153,13 @@ class PipelineEngine:
                     and outcome.status == StageStatus.FAIL
                 ):
                     # Preparation exceptions retain §3.5 retry classification.
-                    # Clear only after the retry ladder and final backstop, before
-                    # recording/routing a terminal tool failure (extension §20).
-                    self.context.set("tool.last_line", "")
-                    outcome.context_updates = {
-                        **(outcome.context_updates or {}),
-                        "tool.last_line": "",
-                    }
+                    # Default only an absent sentinel after the final backstop:
+                    # a fresh status.json update wins (C2 / Appendix C), including
+                    # an explicitly supplied falsey value (extension §20).
+                    updates = dict(outcome.context_updates or {})
+                    updates.setdefault("tool.last_line", "")
+                    self.context.set("tool.last_line", updates["tool.last_line"])
+                    outcome.context_updates = updates
 
                 # Step 3: Record completion
                 self.completed_nodes.append(current_node.id)
