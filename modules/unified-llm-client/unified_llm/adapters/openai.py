@@ -452,8 +452,9 @@ class OpenAIAdapter:
             for k, v in opts.items():
                 kwargs[k] = v
 
-        # GPT-6.2 migration guide, "Update API and model parameters":
+        # GPT-6.2/6.3 migration guides:
         # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra
+        # https://developers.openai.com/api/docs/models/gpt-6.3-astra.md
         # Validate the FINAL wire request, including provider_options. Do not
         # silently discard explicit settings or rewrite effort/history. Exact
         # known IDs only: unknown/future models remain provider pass-through
@@ -466,7 +467,7 @@ class OpenAIAdapter:
             for key, value in {**kwargs, **(kwargs.get("extra_body") or {})}.items()
             if not isinstance(value, omit_type)
         }
-        if body.get("model") in ("gpt-6.2-sol", "gpt-6.2-astra"):
+        if body.get("model") in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"):
             for field in ("temperature", "top_p", "logprobs", "top_logprobs"):
                 if body.get(field) is not None:
                     raise errors.ConfigurationError(
@@ -483,6 +484,16 @@ class OpenAIAdapter:
                     f"{body['model']} reasoning effort must not be none/minimal; "
                     "use low or medium, or omit reasoning for the provider default."
                 )
+            if body["model"] == "gpt-6.3-astra":
+                if reasoning.get("mode") == "pro":
+                    raise errors.ConfigurationError(
+                        "gpt-6.3-astra does not support reasoning.mode=pro; omit it."
+                    )
+                if body.get("service_tier") == "ultrafast":
+                    raise errors.ConfigurationError(
+                        "gpt-6.3-astra does not support service_tier=ultrafast; "
+                        "choose fast explicitly or omit it."
+                    )
 
         return kwargs
 
