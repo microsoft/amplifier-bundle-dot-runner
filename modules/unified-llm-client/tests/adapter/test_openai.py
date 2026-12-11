@@ -90,6 +90,10 @@ class TestGPT62And63Requests:
         [
             ({"reasoning": {"mode": "pro"}}, "reasoning.mode"),
             ({"service_tier": "ultrafast"}, "service_tier"),
+            (
+                {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}},
+                "persistent reasoning",
+            ),
         ],
     )
     def test_63_removed_modes_are_not_silently_substituted(

@@ -485,6 +485,13 @@ class OpenAIAdapter:
                     "use low or medium, or omit reasoning for the provider default."
                 )
             if body["model"] == "gpt-6.3-astra":
+                experimental = reasoning.get("experimental")
+                if isinstance(experimental, dict) and "persistent" in experimental:
+                    raise errors.ConfigurationError(
+                        "gpt-6.3-astra persistent reasoning is not supported by "
+                        "this adapter's deadline/clock-item continuation protocol; "
+                        "use a fixed reasoning effort."
+                    )
                 if reasoning.get("mode") == "pro":
                     raise errors.ConfigurationError(
                         "gpt-6.3-astra does not support reasoning.mode=pro; omit it."

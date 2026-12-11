@@ -31,9 +31,9 @@ before dispatch, including settings supplied through `provider_options` and
 `"priority"`; the adapter does not silently change tiers or costs.
 
 This qualifies ordinary text/image and function-tool request translation, not
-account availability or live inference. Native audio/video and the new
-persistent-reasoning deadline/clock-item continuation protocol are not qualified
-by this adapter. See the
+account availability or live inference. Native audio/video and persistent
+reasoning are not implemented; `reasoning.experimental.persistent` is rejected
+instead of starting a turn whose deadline/clock items cannot be replayed. See the
 [model reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra.md)
 and [migration guide](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra.md).
 
