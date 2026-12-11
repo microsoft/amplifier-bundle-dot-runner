@@ -20,6 +20,23 @@ pytest -q
 
 Provider adapter tests require `anthropic` and `google-genai`. If those packages are missing, tests will fail on import.
 
+## GPT-6.3 Astra
+
+The OpenAI Responses adapter accepts the exact `gpt-6.3-astra` ID without a
+catalog allowlist (Unified LLM spec §2.2 and §2.9). Fixed reasoning efforts
+`low`, `medium`, `high`, `xhigh`, and `max` pass through. Explicit sampling,
+logprobs, `none`/`minimal` effort, Pro reasoning mode, and Ultrafast are rejected
+before dispatch, including settings supplied through `provider_options` and
+`extra_body`. Choose Fast mode explicitly with `service_tier: "fast"` or
+`"priority"`; the adapter does not silently change tiers or costs.
+
+This qualifies ordinary text/image and function-tool request translation, not
+account availability or live inference. Native audio/video and persistent
+reasoning are not implemented; `reasoning.experimental.persistent` is rejected
+instead of starting a turn whose deadline/clock items cannot be replayed. See the
+[model reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra.md)
+and [migration guide](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra.md).
+
 ---
 
 ## Cost exposure

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import openai
 import pytest
 
@@ -31,9 +32,9 @@ def _make_adapter() -> OpenAIAdapter:
         return OpenAIAdapter(api_key="test-key")
 
 
-@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
-class TestGPT62Requests:
-    """Published 6.2 restrictions, not a guessed future-model policy."""
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"])
+class TestGPT62And63Requests:
+    """Published exact-ID restrictions, not a guessed future-model policy."""
 
     def test_default_request_omits_sampling_and_reasoning(self, model):
         kwargs = _make_adapter()._translate_request(
@@ -77,12 +78,50 @@ class TestGPT62Requests:
                 Request(model=model, messages=[], reasoning_effort=effort)
             )
 
-    @pytest.mark.parametrize("effort", ["low", "medium", "high"])
+    @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
     def test_explicit_effort_passes_through(self, model, effort):
         kwargs = _make_adapter()._translate_request(
             Request(model=model, messages=[], reasoning_effort=effort)
         )
         assert kwargs["reasoning"] == {"effort": effort}
+
+    @pytest.mark.parametrize("extra_body", [False, True])
+    @pytest.mark.parametrize(
+        "option,field",
+        [
+            ({"reasoning": {"mode": "pro"}}, "reasoning.mode"),
+            ({"service_tier": "ultrafast"}, "service_tier"),
+            (
+                {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}},
+                "persistent reasoning",
+            ),
+        ],
+    )
+    def test_63_removed_modes_are_not_silently_substituted(
+        self, model, extra_body, option, field
+    ):
+        options = {"extra_body": option} if extra_body else option
+        request = Request(model=model, messages=[], provider_options={"openai": options})
+        if model == "gpt-6.3-astra":
+            with pytest.raises(E.ConfigurationError, match=field):
+                _make_adapter()._translate_request(request)
+        else:
+            # The earlier models retain their existing mode/tier support.
+            _make_adapter()._translate_request(request)
+
+    @pytest.mark.parametrize("tier", ["fast", "priority", "default"])
+    def test_63_standard_and_fast_options_are_preserved(self, model, tier):
+        kwargs = _make_adapter()._translate_request(
+            Request(
+                model=model,
+                messages=[Message.user("hello")],
+                reasoning_effort="max",
+                provider_options={"openai": {"service_tier": tier}},
+            )
+        )
+        assert kwargs["model"] == model
+        assert kwargs["reasoning"] == {"effort": "max"}
+        assert kwargs["service_tier"] == tier
 
     def test_model_omit_escape_hatch_does_not_raise_key_error(self, model):
         request = Request(
@@ -830,7 +869,7 @@ class TestErrorTranslation:
     def test_connection_error(self) -> None:
         """openai.APIConnectionError → errors.NetworkError."""
         adapter = _make_adapter()
-        exc = openai.APIConnectionError(request=SimpleNamespace(url="test"))  # type: ignore[arg-type]
+        exc = openai.APIConnectionError(request=httpx.Request("POST", "https://api.invalid/v1/responses"))
         result = adapter._translate_error(exc)
         assert isinstance(result, E.NetworkError)
         assert result.retryable is True
@@ -838,7 +877,7 @@ class TestErrorTranslation:
     def test_timeout_error(self) -> None:
         """openai.APITimeoutError → errors.RequestTimeoutError."""
         adapter = _make_adapter()
-        exc = openai.APITimeoutError(request=SimpleNamespace(url="test"))  # type: ignore[arg-type]
+        exc = openai.APITimeoutError(request=httpx.Request("POST", "https://api.invalid/v1/responses"))
         result = adapter._translate_error(exc)
         assert isinstance(result, E.RequestTimeoutError)
         assert result.retryable is True
@@ -952,7 +991,7 @@ class TestCompleteIntegration:
             mock_client = mock_cls.return_value
             mock_client.responses.with_raw_response.create = AsyncMock(
                 side_effect=openai.APIConnectionError(
-                    request=SimpleNamespace(url="test")  # type: ignore[arg-type]
+                    request=httpx.Request("POST", "https://api.invalid/v1/responses")
                 )
             )
 
