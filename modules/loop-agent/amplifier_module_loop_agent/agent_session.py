@@ -1177,6 +1177,7 @@ class AgentSession:
             {
                 "tool_name": tool_call.name,
                 "tool_input": tool_call.arguments,
+                "tool_call_id": tool_call.id,
                 "call_id": tool_call.id,
             },
         )
@@ -1230,6 +1231,7 @@ class AgentSession:
                     "tool_name": tool_call.name,
                     "tool_input": tool_call.arguments,
                     "result": raw_output,
+                    "tool_call_id": tool_call.id,
                     "call_id": tool_call.id,
                 },
             )

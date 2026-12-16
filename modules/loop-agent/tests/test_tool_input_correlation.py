@@ -1,4 +1,4 @@
-"""Canonical tool IDs survive input hooks, parallel calls and error exits.
+"""Canonical tool IDs survive host hooks, parallel calls and error exits.
 
 Coding-agent-loop nlspec §§2.5/2.9 keeps tool-call identity across execution
 and exposes host events independently of completion order and truncation.
@@ -13,7 +13,7 @@ from .test_tool_output_delta import _make_harness, _text_response, _tool_respons
 
 
 class TestToolInputCorrelation:
-    """Keep the canonical call identity on core input hooks as well as results."""
+    """Expose both host-hook ID fields while keeping native events on call_id."""
 
     @pytest.mark.asyncio
     async def test_parallel_repeated_names_keep_input_and_result_identity(self):
@@ -44,6 +44,8 @@ class TestToolInputCorrelation:
         await orch.execute("go", ctx, provs, tools, hooks)
         inputs = [data for event, data in hooks._emitted if event == "tool:pre"]
         results = [data for event, data in hooks._emitted if event == "tool:post"]
+        for data in inputs + results:
+            assert data["tool_call_id"] == data["call_id"]
         assert {data["call_id"]: data["tool_input"] for data in inputs} == {
             "call-first": {"path": "first"},
             "call-second": {"path": "second"},
@@ -53,10 +55,26 @@ class TestToolInputCorrelation:
             "call-first": "first",
             "call-second": "second",
         }
-        for event_name in ("agent:tool_call_start", "agent:tool_call_end"):
-            assert {
-                data["call_id"] for event, data in hooks._emitted if event == event_name
-            } == {"call-first", "call-second"}
+        identity_events = [
+            (event, data["call_id"])
+            for event, data in hooks._emitted
+            if event
+            in ("tool:pre", "tool:post", "agent:tool_call_start", "agent:tool_call_end")
+        ]
+        # Both calls start before either finishes; completion order is reversed.
+        assert identity_events == [
+            ("tool:pre", "call-first"),
+            ("agent:tool_call_start", "call-first"),
+            ("tool:pre", "call-second"),
+            ("agent:tool_call_start", "call-second"),
+            ("tool:post", "call-second"),
+            ("agent:tool_call_end", "call-second"),
+            ("tool:post", "call-first"),
+            ("agent:tool_call_end", "call-first"),
+        ]
+        for event, data in hooks._emitted:
+            if event in ("agent:tool_call_start", "agent:tool_call_end"):
+                assert "tool_call_id" not in data
 
     @pytest.mark.asyncio
     async def test_unregistered_tool_input_keeps_identity_before_error(self):
@@ -74,6 +92,23 @@ class TestToolInputCorrelation:
         result_event = next(
             data for event, data in hooks._emitted if event == "agent:tool_call_end"
         )
-        assert input_event["call_id"] == result_event["call_id"] == "call-missing"
+        assert (
+            input_event["tool_call_id"]
+            == input_event["call_id"]
+            == result_event["call_id"]
+            == "call-missing"
+        )
         assert input_event["tool_input"] == {"path": "original"}
         assert result_event["error"] == "Unknown tool: missing_tool"
+        native_events = [
+            (event, data)
+            for event, data in hooks._emitted
+            if event in ("agent:tool_call_start", "agent:tool_call_end")
+        ]
+        assert [event for event, _ in native_events] == [
+            "agent:tool_call_start",
+            "agent:tool_call_end",
+        ]
+        for _, data in native_events:
+            assert data["call_id"] == "call-missing"
+            assert "tool_call_id" not in data
