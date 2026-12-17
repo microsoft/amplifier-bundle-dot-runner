@@ -118,6 +118,7 @@ async def materialize_remote_dot(
     cache=None,
     base_url: str | None = None,
     params: dict[str, str] | None = None,
+    skip_ref: Callable[[str], bool] | None = None,
 ) -> tuple[Path, Callable[[], None]]:
     """Materialize a remote pipeline tree into a per-run local view.
 
@@ -130,6 +131,11 @@ async def materialize_remote_dot(
     Walking the tree parses each file in full, so a graph-level ``"$name"``
     attribute must resolve HERE as well, not only in the later
     ``load_remote_or_local_graph`` parse of the materialized entry.
+
+    ``skip_ref`` is an optional predicate over raw ``dot_file=`` values. When
+    supplied and returning ``True``, the reference is neither fetched nor
+    rewritten — leaving host-resolved schemes (such as resolver-owned builtin
+    subgraphs) verbatim for the caller to validate and bind locally.
     """
     from amplifier_module_remote_source import (  # lazy — keeps import network-free
         BlobCache,
@@ -198,6 +204,8 @@ async def materialize_remote_dot(
                 for raw_ref in extract_dot_file_refs(
                     text, origin=origin, params=params
                 ):
+                    if skip_ref is not None and skip_ref(raw_ref):
+                        continue
                     ref = _resolve_ref(raw_ref, origin)
                     if ref is None:
                         continue

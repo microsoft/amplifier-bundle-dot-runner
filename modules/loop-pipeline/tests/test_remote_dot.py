@@ -162,6 +162,26 @@ async def test_variable_ref_skipped(tmp_path):
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_skip_ref_callback_leaves_host_resolved_ref_untouched(tmp_path):
+    _contents(
+        "acme",
+        "samples",
+        "pipelines/main.dot",
+        'digraph G { a [shape=folder, dot_file="builtin:goal_convergence_core"]; }',
+    )
+    entry_path, cleanup = await materialize_remote_dot(
+        ENTRY,
+        cache=BlobCache(tmp_path),
+        skip_ref=lambda ref: ref.startswith("builtin:"),
+    )
+    try:
+        assert 'dot_file="builtin:goal_convergence_core"' in entry_path.read_text()
+    finally:
+        cleanup()
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_escape_rejected(tmp_path):
     _contents(
         "acme",
